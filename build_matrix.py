@@ -376,12 +376,14 @@ def gather_regular_season_data(chain, state, seen_weeks):
     return new_rows, scores_by_game
 
 
-def gather_new_playoff_games(chain):
+def gather_new_playoff_games(chain, state=None):
     """Auto-pull playoff results for any season not in FROZEN_PLAYOFF_SEASONS,
     straight from Sleeper's own bracket data (a normal winners bracket -- no
     3-team-final handling needed, since that format is retired). Only pulled
-    once Sleeper marks the season 'complete', so an in-progress playoff round
-    is never counted as final.
+    their round's week is over (or the season is marked 'complete'), so an
+    in-progress playoff round is never counted as final. Only the winners
+    bracket is read, so byes, eliminated teams and consolation games are never
+    logged.
 
     Returns (games, scores_by_game):
       - games: (season, week, winner, loser) tuples, same shape as the
@@ -400,8 +402,12 @@ def gather_new_playoff_games(chain):
         season = league["season"]
         if season in FROZEN_PLAYOFF_SEASONS:
             continue
-        if league.get("status") != "complete":
-            continue  # postseason still in progress (or hasn't started) -- wait for it
+        complete = league.get("status") == "complete"
+        cur_week = None
+        if state and str(state.get("league_season") or state.get("season")) == str(season):
+            cur_week = int(state.get("week") or 0)
+        if not complete and not cur_week:
+            continue  # postseason hasn't started, or we can't tell which week it is
         league_id = league["league_id"]
         bracket = fetch_json(f"/league/{league_id}/winners_bracket") or []
         if not bracket:
@@ -420,6 +426,8 @@ def gather_new_playoff_games(chain):
                 continue
             round_num = m.get("r")
             week = (pws + round_num - 1) if (pws and round_num) else None
+            if not complete and (week is None or week >= cur_week):
+                continue  # that round's week is still being played: only finished rounds count
             games.append((season, week, w_name, l_name))
             if week is None:
                 continue
@@ -912,7 +920,7 @@ def main():
 
     playoff_baseline_rows, playoff_baseline_scores = load_playoff_baseline()
     if chain:
-        new_playoff_rows, new_playoff_scores = gather_new_playoff_games(chain)
+        new_playoff_rows, new_playoff_scores = gather_new_playoff_games(chain, state)
     else:
         new_playoff_rows, new_playoff_scores = [], {}
     all_playoff_rows = playoff_baseline_rows + new_playoff_rows
